@@ -846,10 +846,12 @@ EndFunction
 ;   2) Restrained(player, False) - a control-restore that bypasses RecoverControl -
 ;      also resumes.
 ;   3) ReconcileAcheron(), called every tick from BaboDiaMonitorScript's game-time
-;      update loop, resumes whenever Babo is no longer driving the player
-;      (ControlBool == True). This also runs after load, so any legacy stuck state
-;      clears on its own.
+;      update loop, resumes whenever Babo is no longer driving the player: at once
+;      when ControlBool is True, and also when ControlBool is stuck False but the
+;      player is plainly free (see ReconcileAcheron). This also runs after load, so
+;      any legacy stuck state clears on its own.
 Bool AcheronSuspendedByUs = False
+Int AcheronFreeTicks = 0
 
 Bool Function AcheronReady()
   ; 0x801 = AcheronDefeated keyword; GetFormFromFile resolves for ESL/ESM/ESP alike
@@ -872,12 +874,50 @@ Function BaboResumeAcheron()
 EndFunction
 
 ; Fail-safe reconcile, driven by the monitor's update loop. If Babo is not currently
-; driving the player (control restored) but we still hold Acheron suspended, release
-; it. Cheap: one bool test, and BaboResumeAcheron is a no-op unless we suspended.
+; driving the player but we still hold Acheron suspended, release it.
+;
+; ControlBool alone is not enough: a seize that is cut short (another mod's defeat
+; or release, a scene or quest abort, a load mid-scene) hands the player back
+; without RecoverControl, so ControlBool stays False and Acheron stayed off for the
+; rest of the save. So when ControlBool is False we look at the player instead, and
+; resume once Babo has visibly let go on two ticks in a row (the second tick keeps
+; a short gap between two Babo scenes from counting).
 Function ReconcileAcheron()
-  If AcheronSuspendedByUs && ControlBool
+  If !AcheronSuspendedByUs
+    AcheronFreeTicks = 0
+    Return
+  EndIf
+  If ControlBool
+    AcheronFreeTicks = 0
+    BaboResumeAcheron()
+    Return
+  EndIf
+  If BaboHoldsPlayer()
+    AcheronFreeTicks = 0
+    Return
+  EndIf
+  AcheronFreeTicks = AcheronFreeTicks + 1
+  If AcheronFreeTicks >= 2
+    AcheronFreeTicks = 0
     BaboResumeAcheron()
   EndIf
+EndFunction
+
+; True while the player still looks held. LosingControl disables movement,
+; StuckControl pins BaboDoNothing as a package override, and the scripted
+; defeat/capture sequences run the player through quest scenes. Any of those, from
+; Babo or another mod, keeps Acheron suspended: a false "held" only waits longer.
+Bool Function BaboHoldsPlayer()
+  If !Game.IsMovementControlsEnabled()
+    Return True
+  EndIf
+  If PlayerRef.GetCurrentScene()
+    Return True
+  EndIf
+  If actorutil.CountPackageOverride(PlayerRef) > 0
+    Return True
+  EndIf
+  Return False
 EndFunction
 
 Function CompatiblityCheck(Bool Botton)
